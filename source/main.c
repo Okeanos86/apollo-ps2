@@ -673,8 +673,21 @@ int main(int argc, char *argv[])
 	music_callback(!apollo_config.music);
 	Draw_MainMenu_Ani();
 
+	// TEMPORARY diagnostic (UDPFS hang): the log shows when the main loop and the audio thread stop
+	uint32_t hb_next = SDL_GetTicks() + 5000;
+
 	while (!close_app)
 	{
+		if (udpfs_vfs_connected() && (int32_t)(SDL_GetTicks() - hb_next) >= 0)
+		{
+			unsigned int calls;
+			int peak;
+
+			hb_next += 5000;
+			music_get_stats(&calls, &peak);
+			LOG("alive: audio callbacks=%u", calls);
+		}
+
 #ifdef APOLLO_ENABLE_LOGGING
         startFrameTicks = SDL_GetTicks();
         deltaFrameTicks = startFrameTicks - lastFrameTicks;
