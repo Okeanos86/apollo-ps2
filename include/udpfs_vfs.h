@@ -18,7 +18,7 @@ int udpfs_vfs_is_path(const char* path);
 
 /*
  * Brings the network up (if needed) and finds the server. The server IP is
- * read from UDPFSCONFIG.DAT in Apollo's settings folder ("192.168.1.30"); if
+ * read from mc0:/SYS-CONF/UDPFSCONFIG.DAT (then mc1:) ("192.168.1.30"); if
  * the file is missing, the server is looked up with a broadcast.
  * Returns 1 if the server answered.
  */

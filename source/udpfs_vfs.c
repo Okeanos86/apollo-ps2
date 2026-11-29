@@ -204,22 +204,34 @@ static uint32_t parse_ip(const char* s)
 	return (a << 24) | (b << 16) | (c << 8) | d;
 }
 
-// UDPFSCONFIG.DAT: the server IP, in the settings folder. 0 = look it up by broadcast.
+// UDPFSCONFIG.DAT: the server IP, in SYS-CONF of memory card 1, then 2. 0 = look it up by broadcast.
 static uint32_t read_config_ip(void)
 {
-	char path[256], line[64];
-	FILE* f;
-	uint32_t ip = 0;
+	static const char* const paths[] = {
+		"mc0:/SYS-CONF/UDPFSCONFIG.DAT",
+		"mc1:/SYS-CONF/UDPFSCONFIG.DAT",
+	};
 
-	snprintf(path, sizeof(path), "%sUDPFSCONFIG.DAT", settings_get_dir());
-	if ((f = fopen(path, "r")) == NULL)
-		return 0;
+	for (int i = 0; i < 2; i++)
+	{
+		char line[64];
+		FILE* f = fopen(paths[i], "r");
+		uint32_t ip = 0;
 
-	if (fgets(line, sizeof(line), f))
-		ip = parse_ip(line);
-	fclose(f);
+		if (f == NULL)
+			continue;
 
-	return ip;
+		if (fgets(line, sizeof(line), f))
+			ip = parse_ip(line);
+		fclose(f);
+
+		LOG("UDPFS config %s: %s", paths[i], ip ? "ok" : "no valid IP");
+		if (ip)
+			return ip;
+	}
+
+	LOG("UDPFS config not found in SYS-CONF: broadcast");
+	return 0;
 }
 
 int udpfs_vfs_connect(void)
@@ -309,6 +321,8 @@ static int slot_bread(slot_t* s, uint32_t sector, uint32_t count, void* buf)
 	int n = udpfs_client_bread(s->handle, sector, count, buf);
 
 	s->srv_pos = -1;	// BREAD doesn't say where the server cursor ends up
+	if (n < 0)
+		LOG("UDPFS read: error %d at sector %u (%s)", n, (unsigned) sector, s->path);
 	if (n == -2 && slot_reopen(s) == 0)
 		n = udpfs_client_bread(s->handle, sector, count, buf);
 
@@ -455,6 +469,7 @@ static int write_all(slot_t* s, uint32_t pos, const uint8_t* buf, int size)
 
 		if (r == UDPFS_E_NET)
 		{
+			LOG("UDPFS write: no reply (%d/%d) %s", fails + 1, WRITE_RETRY_MAX, s->path);
 			if (++fails > WRITE_RETRY_MAX)
 				break;
 			retry_pause();
