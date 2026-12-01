@@ -13,6 +13,7 @@
 
 #include "common.h"
 #include "saves.h"
+#include "trace.h"
 
 #define HTTP_SUCCESS 	1
 #define HTTP_FAILED	 	0
@@ -40,10 +41,16 @@ static int net_state = NET_STATE_DOWN;
 static int net_stack = 0;
 static time_t net_fail_time = 0;
 
+static unsigned int _ms(void)
+{
+	return (unsigned int) (GetTimerSystemTime() / (kBUSCLK / 1000));
+}
+
 static int _load_irx(const char* name, const void* irx, int size)
 {
 	int ret, mod_res;
 
+	LOG("Loading %s module (%d bytes)", name, size);
 	ret = SifExecModuleBuffer((void*) irx, size, 0, NULL, &mod_res);
 	if (ret < 0 || mod_res == 1)
 	{
@@ -52,6 +59,7 @@ static int _load_irx(const char* name, const void* irx, int size)
 		return 0;
 	}
 
+	LOG("%s module loaded (id %d)", name, ret);
 	return 1;
 }
 
@@ -64,17 +72,22 @@ static void _wait_alarm_cb(s32 alarm_id, u16 time, void *common)
 static int _wait_net_state(int (*check)(void))
 {
 	int thread_id = GetThreadId();
+	unsigned int start = _ms();
 
 	for (int i = 0; check() <= 0; i++)
 	{
 		if (i >= NET_WAIT_SECONDS)
+		{
+			LOG("wait: gave up after %u ms", _ms() - start);
 			return 0;
+		}
 
 		// ~1 s: the alarm counts HSYNC ticks
 		SetAlarm(1000 * 16, &_wait_alarm_cb, &thread_id);
 		SleepThread();
 	}
 
+	LOG("wait: ready after %u ms", _ms() - start);
 	return 1;
 }
 
@@ -121,16 +134,24 @@ static int _start_network(void)
 		return 0;
 	}
 
+	TRACE("net:NetManInit");
+	LOG("NetManInit");
 	NetManInit();
+	TRACE("net:SetLinkMode");
+	LOG("NetManSetLinkMode(auto)");
 	NetManSetLinkMode(NETMAN_NETIF_ETH_LINK_MODE_AUTO);
 
 	// TCP/IP runs on the EE (lwIP); the address comes from DHCP
 	ip4_addr_set_zero(&ip);
 	ip4_addr_set_zero(&nm);
 	ip4_addr_set_zero(&gw);
+	TRACE("net:ps2ipInit");
+	LOG("ps2ipInit");
 	ps2ipInit(&ip, &nm, &gw);
 	net_stack = 1;
+	LOG("ps2ipInit done, enabling DHCP");
 
+	TRACE("net:dhcp-enable");
 	if (!_enable_dhcp())
 	{
 		LOG("Failed to enable DHCP");
@@ -151,6 +172,9 @@ int network_up(void)
 
 	if (net_state == NET_STATE_NO_ADAPTER)
 		return HTTP_FAILED;
+
+	LOG("network_up: starting (stack %d)", net_stack);
+	TRACE("net:network_up");
 
 	// One failed attempt (no cable, no DHCP) shouldn't make every download wait again
 	gettimeofday(&now, NULL);
@@ -178,6 +202,9 @@ int network_up(void)
 		ret = HTTP_SUCCESS;
 	}
 
+	LOG("network_up: %s", (ret == HTTP_SUCCESS) ? "OK" : "FAILED");
+	TRACE("net:up-done");
+
 	if (own_screen)
 		stop_loading_screen();
 
@@ -188,6 +215,19 @@ int network_up(void)
 	}
 
 	return ret;
+}
+
+// For the trace watchdog: never blocks on anything but the lwIP config read
+int network_debug_info(char* buf, size_t len)
+{
+	t_ip_info ip_info;
+	const char* st = (net_state == NET_STATE_UP) ? "up" : (net_state == NET_STATE_NO_ADAPTER) ? "no-adapter" : "down";
+
+	if (!net_stack || ps2ip_getconfig("sm0", &ip_info) < 0)
+		return snprintf(buf, len, "state=%s stack=%d", st, net_stack);
+
+	return snprintf(buf, len, "state=%s stack=%d dhcp=%d/%d ip=%s", st, net_stack,
+		ip_info.dhcp_enabled, ip_info.dhcp_status, ip4addr_ntoa((const ip4_addr_t*) &ip_info.ipaddr));
 }
 
 int network_get_ip(char* ip, size_t len)
@@ -214,6 +254,23 @@ static int update_progress(void *p, curl_off_t dltotal, curl_off_t dlnow, curl_o
 {
 	LOG("DL: %lld / %lld", dlnow, dltotal);
 	update_progress_bar(dlnow, dltotal, (const char*) p);
+
+	return 0;
+}
+
+static int debug_callback(CURL *handle, curl_infotype type, char *data, size_t size, void *userptr)
+{
+	char line[200];
+	size_t n = (size < sizeof(line) - 1) ? size : sizeof(line) - 1;
+
+	if (type == CURLINFO_TEXT)
+	{
+		memcpy(line, data, n);
+		while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+			n--;
+		line[n] = 0;
+		LOG("curl: %s", line);
+	}
 
 	return 0;
 }
@@ -333,9 +390,11 @@ int http_download(const char* url, const char* filename, const char* local_dst, 
 		return (copy_file(full_url, local_dst) == SUCCESS);
 	}
 
+	TRACE("dl:network_up");
 	if (network_up() != HTTP_SUCCESS)
 		return HTTP_FAILED;
 
+	TRACE("dl:curl_init");
 	curl = curl_easy_init();
 	if(!curl)
 	{
@@ -394,8 +453,16 @@ int http_download(const char* url, const char* filename, const char* local_dst, 
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 	}
 
+	curl_easy_setopt(curl, CURLOPT_DEBUGFUNCTION, debug_callback);
+	curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
+
 	// Perform the request
+	unsigned int dl_start = _ms();
+	LOG("http_download: perform start");
+	TRACE("dl:perform");
 	res = curl_easy_perform(curl);
+	TRACE("dl:perform-done");
+	LOG("http_download: perform done: %d (%s), %d bytes in %u ms", (int) res, curl_easy_strerror(res), (int) dl.size, _ms() - dl_start);
 
 	// the transfer is over: now the data goes to the file
 	if (res == CURLE_OK && !flush_download(&dl))
@@ -403,9 +470,14 @@ int http_download(const char* url, const char* filename, const char* local_dst, 
 
 	free(dl.buf);
 	// close file descriptor
+	TRACE("dl:fclose");
 	fclose(fd);
+	LOG("http_download: file closed");
 	// cleanup
+	TRACE("dl:cleanup");
 	curl_easy_cleanup(curl);
+	LOG("http_download: curl cleaned up");
+	TRACE("dl:done");
 
 	if (show_progress)
 		end_progress_bar();

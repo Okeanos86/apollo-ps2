@@ -23,6 +23,7 @@
 #include "utils.h"
 #include "common.h"
 #include "ps2pad.h"
+#include "trace.h"
 
 //Font
 #include "libfont.h"
@@ -658,6 +659,7 @@ int main(int argc, char *argv[])
 	// Load application settings from the launch folder (the video mode is needed before the renderer)
 	set_settings_path((argc > 0) ? argv[0] : NULL);
 	load_app_settings(&apollo_config);
+	trace_start();
 	log_startup();
 	setVideoMode();
 
@@ -729,11 +731,15 @@ int main(int argc, char *argv[])
         lastFrameTicks  = startFrameTicks;
 #endif
 		// Clear the canvas
+		TRACE("frame:clear");
 		SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0x80);
 		SDL_RenderClear(renderer);
 
+		TRACE("frame:pad");
 		ps2PadUpdate();
+		TRACE("frame:draw");
 		drawScene();
+		TRACE("frame:help");
 
 		//Draw help
 		if (menu_id)
@@ -759,7 +765,9 @@ int main(int argc, char *argv[])
 		DrawFormatString(50, 400, "FPS: %d", (1000 / deltaFrameTicks));
 #endif
 		// Propagate the updated window to the screen
+		TRACE("frame:present");
 		SDL_RenderPresent(renderer);
+		trace_frame(menu_id);
 	}
 
 	drawEndLogo();

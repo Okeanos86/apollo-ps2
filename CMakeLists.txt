@@ -22,6 +22,8 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -s")
 # Every gettimeofday() caller (libcurl's timeouts) gets the fixed one in source/ps2_compat.c
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=gettimeofday")
+# All LOG() lines go through the trace module (source/trace.c): one writer at a time
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=dbglogger_log")
 # lwIP socket calls set errno (see source/ps2_compat.c)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=lwip_connect,--wrap=lwip_recv,--wrap=lwip_recvfrom,--wrap=lwip_send,--wrap=lwip_sendto")
 # Cache files in RAM when there's no USB storage (see source/ramcache.c)
@@ -210,6 +212,7 @@ add_executable(${PROJECT_NAME}
   source/draw.c
   source/exec_cmd.c
   source/http.c
+  source/trace.c
   source/ramcache.c
   source/ps2_compat.c
   source/libfont.c

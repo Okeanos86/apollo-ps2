@@ -1949,6 +1949,7 @@ static void _ReadOnlineListEx(const char* urlPath, uint16_t flag, list_t *list)
 	struct stat stats;
 
 	snprintf(path, sizeof(path), APOLLO_LOCAL_CACHE "%04X_games.txt", flag);
+	LOG("Online list: %s (cache %s)", urlPath, path);
 
 	// re-download if missing, empty (a download cut short by a reset), or +1 day old
 	if (strcmp(apollo_config.save_db, ONLINE_URL) != 0 ||
@@ -1964,7 +1965,9 @@ static void _ReadOnlineListEx(const char* urlPath, uint16_t flag, list_t *list)
 		}
 	}
 
+	LOG("Online list: parsing %s", path);
 	_ReadSaveDbList(urlPath, path, flag | SAVE_FLAG_ONLINE, list);
+	LOG("Online list: %d entries so far", (int) list_count(list));
 }
 
 list_t * ReadOnlineList(const char* urlPath)
@@ -1972,6 +1975,7 @@ list_t * ReadOnlineList(const char* urlPath)
 	char url[256];
 	list_t *list = list_alloc();
 
+	LOG("ReadOnlineList: %s", urlPath);
 	// PSV save-games (Zip folder)
 	snprintf(url, sizeof(url), "%s" "PS1/", urlPath);
 	_ReadOnlineListEx(url, SAVE_FLAG_PS1, list);
@@ -1979,6 +1983,7 @@ list_t * ReadOnlineList(const char* urlPath)
 	// PS2 save-games (Zip folder)
 	snprintf(url, sizeof(url), "%sPS2/", urlPath);
 	_ReadOnlineListEx(url, SAVE_FLAG_PS2, list);
+	LOG("ReadOnlineList: done, %d entries", (int) list_count(list));
 
 	if (!list_count(list))
 	{

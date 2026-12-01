@@ -467,6 +467,7 @@ static int loading_screen_thread(void* user_data)
 		SDL_RenderPresent(renderer);
 	}
 
+	LOG("Loading screen: thread done");
 	please_wait = -1;
 	return (0);
 }
@@ -476,6 +477,7 @@ int init_loading_screen(const char* message)
 	if (tid)
 		return (0);
 
+	LOG("Loading screen: start '%s'", message);
 	please_wait = 1;
 
 	SetFontAlign(FONT_ALIGN_SCREEN_CENTER);
@@ -492,10 +494,12 @@ void stop_loading_screen(void)
     if (please_wait != 1)
         return;
 
+    LOG("Loading screen: stopping");
     please_wait = 0;
 
     SDL_WaitThread(tid, NULL);
 	tid = NULL;
+    LOG("Loading screen: stopped");
 }
 
 static void drawJar(uint8_t idx, int pos_x, int pos_y, const char* text, uint8_t alpha)
