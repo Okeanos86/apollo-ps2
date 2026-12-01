@@ -27,6 +27,12 @@ void trace_set_file(const char* path);
 // Network use in progress (nestable): the log file isn't touched meanwhile
 void trace_busy(int enter);
 
+// True once the network stack has been started (it can't be stopped again)
+int network_stack_active(void);
+
+// One round trip to the IOP's NETMAN RPC server (link status): doesn't return if the IOP is stuck
+int network_probe_link(void);
+
 // Describes the network stack state ("state=up stack=1 dhcp=10 ip=..."); in http.c
 int network_debug_info(char* buf, size_t len);
 

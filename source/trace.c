@@ -159,6 +159,10 @@ static void trace_flush(void)
 	if (!log_path[0] || flush_sema < 0 || log_head == log_flushed)
 		return;
 
+	// TEST BUILD: no USB writes at all once the network stack is up
+	if (network_stack_active())
+		return;
+
 	if (busy && (now_ms() - busy_since) < BUSY_FLUSH_AFTER_MS)
 		return;
 
@@ -357,14 +361,16 @@ static void report_state(const char* tag, unsigned int stalled)
  * needs the IOP, USB or the network). The border color blinks every second:
  * if it does, this thread is running, i.e. the console isn't dead.
  */
+#define IND "    "
+
 static void screen_report(unsigned int stalled)
 {
 	static int screen_ready = 0;
 	ee_thread_status_t ts;
 	ee_sema_t sema;
-	char net[200];
+	char net[200], tok[48];
 	unsigned int now = now_ms(), pos = ring_pos, calls = 0;
-	int id, i, peak = 0, lines = 0, sema_ids[8], nsema = 0;
+	int id, i, peak = 0, col = 0, sema_ids[8], nsema = 0;
 
 	DEBUG_BGCOLOR((stalled & 1) ? 0x0000FF : 0xFF0000);
 
@@ -376,53 +382,73 @@ static void screen_report(unsigned int stalled)
 
 	music_get_stats(&calls, &peak);
 	scr_clear();
-	scr_setXY(0, 0);
-	scr_printf("APOLLO TRACE - main loop stuck for %us (EE alive)\n", stalled);
-	scr_printf("up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
+	scr_setXY(0, 2);		// the TV hides the first rows and columns
+	scr_printf(IND "APOLLO TRACE v4 - main loop stuck for %us\n", stalled);
+	scr_printf(IND "up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
 
-	scr_printf("steps:");
-	for (i = 6; i >= 1; i--)
+	scr_printf(IND "last steps (ms ago):\n");
+	for (i = 5; i >= 1; i--)
 	{
 		unsigned int p = (pos - i) % RING_SIZE;
 
 		if (pos >= (unsigned int) i && ring_what[p])
-			scr_printf(" %s(-%u)", ring_what[p], now - ring_ms[p]);
+			scr_printf(IND "  %s  -%u\n", ring_what[p], now - ring_ms[p]);
 	}
-	scr_printf("\nthreads (id state wait prio func):\n");
 
-	for (id = 1; id < MAX_THREAD_ID && lines < 22; id++)
+	// two threads per row: id state wait priority entry-point
+	scr_printf("\n" IND "threads:\n");
+	for (id = 1; id < MAX_THREAD_ID; id++)
 	{
+		int n;
+
 		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT)
 			continue;
 
-		scr_printf(" %s%d %c", (id == main_tid) ? "MAIN" : (id == watchdog_tid) ? "WD" : "t", id, thread_state(ts.status));
+		n = snprintf(tok, sizeof(tok), "%s%d:%c", (id == main_tid) ? "MAIN" : (id == watchdog_tid) ? "WD" : "t", id, thread_state(ts.status));
 
 		if (ts.status & THS_WAIT)
 		{
 			if (ts.waitType == TSW_SEMA)
 			{
-				scr_printf(" sem%u", ts.waitId);
+				n += snprintf(tok + n, sizeof(tok) - n, "/sem%u", ts.waitId);
 
 				for (i = 0; i < nsema && sema_ids[i] != (int) ts.waitId; i++);
 				if (i == nsema && nsema < 8)
 					sema_ids[nsema++] = ts.waitId;
 			}
 			else
-				scr_printf(" %s", (ts.waitType == TSW_SLEEP) ? "sleep" : "wait");
+				n += snprintf(tok + n, sizeof(tok) - n, "/%s", (ts.waitType == TSW_SLEEP) ? "slp" : "wait");
 		}
 
-		scr_printf(" p%d f%06x\n", ts.current_priority, (unsigned int) (uintptr_t) ts.func & 0xFFFFFF);
-		lines++;
+		snprintf(tok + n, sizeof(tok) - n, "/p%d/f%06x", ts.current_priority, (unsigned int) (uintptr_t) ts.func & 0xFFFFFF);
+
+		scr_printf("%s%-26s", (col == 0) ? IND : "", tok);
+		if (++col == 2)
+		{
+			scr_printf("\n");
+			col = 0;
+		}
 	}
+	if (col)
+		scr_printf("\n");
 
 	for (i = 0; i < nsema; i++)
 		if (ReferSemaStatus(sema_ids[i], &sema) >= 0)
-			scr_printf("sem%d count=%d/%d waiting=%d\n", sema_ids[i], sema.count, sema.max_count, sema.wait_threads);
+			scr_printf(IND "sem%d: count=%d/%d waiting=%d\n", sema_ids[i], sema.count, sema.max_count, sema.wait_threads);
 
-	// last: it reads lwIP's state, which might be what is stuck
-	net[0] = 0;
-	network_debug_info(net, sizeof(net));
-	scr_printf("net: %s\n", net);
+	// Last, and only from the 2nd report on (the first one stays on screen): the
+	// calls below go to the IOP / lwIP. If one never returns it's the last line
+	// drawn and the border stops blinking: that's the answer.
+	if (stalled >= SCREEN_AFTER + 1)
+	{
+		scr_printf("\n" IND "IOP NETMAN probe... ");
+		scr_printf("link=%d\n", network_probe_link());
+
+		scr_printf(IND "lwIP... ");
+		net[0] = 0;
+		network_debug_info(net, sizeof(net));
+		scr_printf("%s\n", net);
+	}
 }
 
 static void watchdog_thread(void* arg)

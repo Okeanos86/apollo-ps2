@@ -220,6 +220,16 @@ int network_up(void)
 	return ret;
 }
 
+int network_stack_active(void)
+{
+	return net_stack;
+}
+
+int network_probe_link(void)
+{
+	return NetManIoctl(NETMAN_NETIF_IOCTL_GET_LINK_STATUS, NULL, 0, NULL, 0);
+}
+
 // For the trace watchdog: never blocks on anything but the lwIP config read
 int network_debug_info(char* buf, size_t len)
 {

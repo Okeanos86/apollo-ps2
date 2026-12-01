@@ -680,9 +680,10 @@ int main(int argc, char *argv[])
 
 	mkdirs(APOLLO_DATA_PATH);
 
-	// No USB storage for the cache folder: keep cached files in RAM instead
-	if (mkdirs(APOLLO_LOCAL_CACHE) != SUCCESS)
-		ramcache_enable();
+	// TEST BUILD: the cache folder always lives in RAM, so that nothing is
+	// written to the USB drive while the network is up
+	mkdirs(APOLLO_LOCAL_CACHE);
+	ramcache_enable();
 
 	// Load texture
 	if (!LoadTextures_Menu())
