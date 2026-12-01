@@ -261,7 +261,8 @@ target_link_libraries(${PROJECT_NAME}
   socket
   ps2ip
   netman
-  debug
+  # libdebug (text on screen): "debug" alone is a reserved CMake keyword
+  -ldebug
 )
 
 add_custom_target(packelf
