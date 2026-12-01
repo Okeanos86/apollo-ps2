@@ -181,6 +181,8 @@ int network_up(void)
 	if (net_fail_time && now.tv_sec - net_fail_time < NET_RETRY_SECONDS)
 		return HTTP_FAILED;
 
+	trace_busy(1);
+
 	// Callers may already show a loading screen: only close the one we open
 	own_screen = init_loading_screen("Connecting to the network...");
 
@@ -204,6 +206,7 @@ int network_up(void)
 
 	LOG("network_up: %s", (ret == HTTP_SUCCESS) ? "OK" : "FAILED");
 	TRACE("net:up-done");
+	trace_busy(0);
 
 	if (own_screen)
 		stop_loading_screen();
@@ -460,7 +463,9 @@ int http_download(const char* url, const char* filename, const char* local_dst, 
 	unsigned int dl_start = _ms();
 	LOG("http_download: perform start");
 	TRACE("dl:perform");
+	trace_busy(1);
 	res = curl_easy_perform(curl);
+	trace_busy(0);
 	TRACE("dl:perform-done");
 	LOG("http_download: perform done: %d (%s), %d bytes in %u ms", (int) res, curl_easy_strerror(res), (int) dl.size, _ms() - dl_start);
 

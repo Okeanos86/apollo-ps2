@@ -13,6 +13,7 @@
 #include "common.h"
 #include "icons.h"
 #include "mx4sio.h"
+#include "trace.h"
 
 
 char *strcasestr(const char *, const char *);
@@ -275,6 +276,7 @@ void storage_callback(int sel)
 // Back to the build's own logging: the console (TTY) in debug builds, none otherwise
 static void log_default(void)
 {
+	trace_set_file(NULL);
 	dbglogger_stop();
 #ifdef APOLLO_ENABLE_LOGGING
 	dbglogger_init_mode(TTY_LOGGER, NULL, 0);
@@ -286,6 +288,7 @@ static int log_to_file(int overwrite)
 {
 	if (dbglogger_init_mode(FILE_LOGGER, APOLLO_LOG_FILE, overwrite) == FILE_LOGGER)
 	{
+		trace_set_file(APOLLO_LOG_FILE);
 		LOG("Apollo Save Tool v%s - Patch Engine v%s", APOLLO_VERSION, APOLLO_LIB_VERSION);
 		return 1;
 	}

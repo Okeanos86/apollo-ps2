@@ -16,16 +16,26 @@
 #define WATCHDOG_PRIORITY	10		// above the main thread (64): it runs even if main spins
 #define REPORT_EVERY		5		// seconds between the normal reports
 #define THREAD_DUMP_EVERY	2		// every 2nd normal report also lists the threads
+#define STALL_AFTER		3		// seconds without a frame before it counts as a stall
+#define FLUSH_EVERY_MS		2000
+#define BUSY_FLUSH_AFTER_MS	90000		// a network operation this long is a hang: write the log anyway
 #define RING_SIZE		16
 #define MAX_THREAD_ID		256
+#define LOG_RING_BYTES		(64 * 1024)
 
 // dbglogger_log is wrapped by the linker (-Wl,--wrap=dbglogger_log, see CMakeLists.txt)
 extern void __real_dbglogger_log(const char* fmt, ...);
 
-static int log_sema = -1;
+static int ring_sema = -1;		// protects the log ring: held for a memcpy at most
+static int flush_sema = -1;		// one writer of the log file at a time
 static int main_tid = -1;
 static int watchdog_tid = -1;
 static uint8_t watchdog_stack[WATCHDOG_STACK_SIZE] __attribute__((aligned(16)));
+
+static char log_path[64] = "";
+static char log_ring[LOG_RING_BYTES];
+static volatile unsigned int log_head = 0;		// bytes ever appended
+static volatile unsigned int log_flushed = 0;		// bytes ever written to the file
 
 static volatile unsigned int frames = 0;
 static volatile int cur_menu = 0;
@@ -33,9 +43,146 @@ static volatile unsigned int ring_pos = 0;
 static const char* volatile ring_what[RING_SIZE];
 static volatile unsigned int ring_ms[RING_SIZE];
 
+static volatile int busy = 0;
+static volatile unsigned int busy_since = 0;
+
+// where the watchdog is, to find out what blocks it if it ever stops
+static volatile unsigned int wd_ticks = 0;
+static volatile int wd_stage = 0;
+static volatile int wd_dump_id = 0;
+
 static unsigned int now_ms(void)
 {
 	return (unsigned int) (GetTimerSystemTime() / (kBUSCLK / 1000));
+}
+
+static void ensure_semas(void)
+{
+	ee_sema_t sema = { .init_count = 1, .max_count = 1 };
+
+	if (ring_sema < 0)
+		ring_sema = CreateSema(&sema);
+	if (flush_sema < 0)
+		flush_sema = CreateSema(&sema);
+}
+
+void trace_set_file(const char* path)
+{
+	ensure_semas();
+
+	if (ring_sema >= 0)
+		WaitSema(ring_sema);
+
+	snprintf(log_path, sizeof(log_path), "%s", path ? path : "");
+	log_flushed = log_head;
+
+	if (ring_sema >= 0)
+		SignalSema(ring_sema);
+}
+
+void trace_busy(int enter)
+{
+	if (enter)
+	{
+		if (busy++ == 0)
+			busy_since = now_ms();
+	}
+	else if (busy > 0)
+		busy--;
+}
+
+// One line into the RAM ring (never touches the file system)
+static void trace_text(const char* text)
+{
+	char line[900];
+	unsigned int ms = now_ms();
+	int n, i;
+
+	if (!log_path[0])
+	{
+		// logging to a file is off: whatever the build's own logger does (TTY / nothing)
+		__real_dbglogger_log("%s", text);
+		return;
+	}
+
+	ensure_semas();
+	n = snprintf(line, sizeof(line), "[%u.%03u] %s\n", ms / 1000, ms % 1000, text);
+	if (n >= (int) sizeof(line))
+		n = sizeof(line) - 1;
+
+	if (ring_sema >= 0)
+		WaitSema(ring_sema);
+
+	for (i = 0; i < n; i++)
+		log_ring[(log_head + i) % LOG_RING_BYTES] = line[i];
+	log_head += n;
+
+	if (ring_sema >= 0)
+		SignalSema(ring_sema);
+}
+
+static void trace_textf(const char* fmt, ...)
+{
+	char buffer[800];
+	va_list arg;
+
+	va_start(arg, fmt);
+	vsnprintf(buffer, sizeof(buffer), fmt, arg);
+	va_end(arg);
+
+	trace_text(buffer);
+}
+
+// Every LOG() in the app ends up here
+void __wrap_dbglogger_log(const char* fmt, ...)
+{
+	char buffer[800];
+	va_list arg;
+
+	va_start(arg, fmt);
+	vsnprintf(buffer, sizeof(buffer), fmt, arg);
+	va_end(arg);
+
+	trace_text(buffer);
+}
+
+// Writes the buffered lines to the log file, in a single open/write/close.
+// Skipped while the network is in use (unless that has taken suspiciously long).
+static void trace_flush(void)
+{
+	unsigned int head, tail, n, first;
+	FILE* fp;
+
+	if (!log_path[0] || flush_sema < 0 || log_head == log_flushed)
+		return;
+
+	if (busy && (now_ms() - busy_since) < BUSY_FLUSH_AFTER_MS)
+		return;
+
+	if (PollSema(flush_sema) < 0)
+		return;
+
+	head = log_head;
+	tail = log_flushed;
+	if (head - tail > LOG_RING_BYTES)	// the ring wrapped over unwritten lines
+		tail = head - LOG_RING_BYTES;
+
+	n = head - tail;
+	fp = fopen(log_path, "ab");
+	if (fp)
+	{
+		first = LOG_RING_BYTES - (tail % LOG_RING_BYTES);
+		if (first > n)
+			first = n;
+
+		fwrite(log_ring + (tail % LOG_RING_BYTES), 1, first, fp);
+		if (n > first)
+			fwrite(log_ring, 1, n - first, fp);
+		fclose(fp);
+	}
+
+	log_flushed = head;
+	SignalSema(flush_sema);
 }
 
 void trace_mark(const char* what)
@@ -48,47 +195,33 @@ void trace_mark(const char* what)
 
 void trace_frame(int menu_id)
 {
+	static unsigned int last_flush = 0, wd_last = 0, wd_changed = 0, wd_reported = 0;
+	unsigned int ms = now_ms();
+
 	frames++;
 
 	if (menu_id != cur_menu)
 	{
-		__real_dbglogger_log("[trace] menu %d -> %d (frame %u)", cur_menu, menu_id, frames);
+		trace_textf("[trace] menu %d -> %d (frame %u)", cur_menu, menu_id, frames);
 		cur_menu = menu_id;
 	}
-}
 
-/*
- * Every LOG() in the app goes through here: the log file is opened and closed
- * for each line, so the watchdog and the main thread must not write at the
- * same time. The main thread never waits for long: if the log is busy for
- * ~200 ms (watchdog stuck in a write) the line is dropped.
- */
-void __wrap_dbglogger_log(const char* fmt, ...)
-{
-	char buffer[1024];
-	va_list arg;
-	int i;
-
-	va_start(arg, fmt);
-	vsnprintf(buffer, sizeof(buffer), fmt, arg);
-	va_end(arg);
-
-	if (log_sema < 0)
+	// if the watchdog itself stops, say where
+	if (wd_ticks != wd_last)
 	{
-		__real_dbglogger_log("%s", buffer);
-		return;
+		wd_last = wd_ticks;
+		wd_changed = ms;
+	}
+	else if (watchdog_tid >= 0 && ms - wd_changed > 8000 && ms - wd_reported > 10000)
+	{
+		wd_reported = ms;
+		trace_textf("[trace] WATCHDOG STUCK: stage=%d dump_id=%d (1=state 2=threads 3=semaphores 4=flush)", wd_stage, wd_dump_id);
 	}
 
-	for (i = 0; i < 20; i++)
+	if (ms - last_flush >= FLUSH_EVERY_MS)
 	{
-		if (PollSema(log_sema) >= 0)
-		{
-			__real_dbglogger_log("%s", buffer);
-			SignalSema(log_sema);
-			return;
-		}
-
-		usleep(10 * 1000);
+		last_flush = ms;
+		trace_flush();
 	}
 }
 
@@ -109,16 +242,18 @@ static char thread_state(int status)
 // One line with every started thread: id:state wait priority entry-point
 static void report_threads(const char* tag)
 {
-	char line[1400];
+	char line[800];
 	int sema_ids[32];
 	int nsema = 0, n = 0, id, i;
 	ee_thread_status_t ts;
 	ee_sema_t sema;
 
+	wd_stage = 2;
 	n += snprintf(line + n, sizeof(line) - n, "[trace] %s threads:", tag);
 
 	for (id = 1; id < MAX_THREAD_ID && n < (int) sizeof(line) - 80; id++)
 	{
+		wd_dump_id = id;
 		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT)
 			continue;
 
@@ -144,18 +279,24 @@ static void report_threads(const char* tag)
 			n += snprintf(line + n, sizeof(line) - n, "/wk%u", ts.wakeupCount);
 	}
 
-	__real_dbglogger_log("%s", line);
+	wd_dump_id = 0;
+	trace_text(line);
 
 	// the semaphores some thread is blocked on: count 0 with waiters = held by someone
 	if (nsema)
 	{
+		wd_stage = 3;
 		n = snprintf(line, sizeof(line), "[trace] %s semaphores:", tag);
 
 		for (i = 0; i < nsema && n < (int) sizeof(line) - 60; i++)
+		{
+			wd_dump_id = sema_ids[i];
 			if (ReferSemaStatus(sema_ids[i], &sema) >= 0)
 				n += snprintf(line + n, sizeof(line) - n, " sem%d(count=%d/%d waiting=%d)", sema_ids[i], sema.count, sema.max_count, sema.wait_threads);
+		}
 
-		__real_dbglogger_log("%s", line);
+		wd_dump_id = 0;
+		trace_text(line);
 	}
 }
 
@@ -175,7 +316,7 @@ static void report_ring(void)
 			n += snprintf(line + n, sizeof(line) - n, " %s(-%u)", ring_what[p], now - ring_ms[p]);
 	}
 
-	__real_dbglogger_log("%s", line);
+	trace_text(line);
 }
 
 static void report_state(const char* tag, unsigned int stalled)
@@ -186,17 +327,18 @@ static void report_state(const char* tag, unsigned int stalled)
 	char net[200];
 	const char* last = ring_pos ? ring_what[(ring_pos - 1) % RING_SIZE] : "-";
 
+	wd_stage = 1;
 	music_get_stats(&calls, &peak);
 
-	__real_dbglogger_log("[trace] %s up=%us frames=%u stalled=%us menu=%d idle=%u last=%s heap=%dK/%dK audio=%u/%d",
-		tag, now_ms() / 1000, frames, stalled, cur_menu, ps2PadGetConf()->idle, last ? last : "-",
+	trace_textf("[trace] %s frames=%u stalled=%us busy=%d menu=%d idle=%u last=%s heap=%dK/%dK audio=%u/%d",
+		tag, frames, stalled, busy, cur_menu, ps2PadGetConf()->idle, last ? last : "-",
 		mi.uordblks / 1024, mi.arena / 1024, calls, peak);
 
 	// network_debug_info() calls into lwIP: it goes last, so that if it ever
-	// blocks, the line above is already in the log and this one is missing
+	// blocks, the line above is already in the buffer and this one is missing
 	net[0] = 0;
 	network_debug_info(net, sizeof(net));
-	__real_dbglogger_log("[trace] %s net: %s", tag, net);
+	trace_textf("[trace] %s net: %s", tag, net);
 }
 
 static void watchdog_thread(void* arg)
@@ -206,7 +348,12 @@ static void watchdog_thread(void* arg)
 	for (;;)
 	{
 		usleep(1000 * 1000);
+		wd_ticks++;
 		tick++;
+
+		// not armed until the main loop has run once (loading the app takes a while)
+		if (!frames)
+			continue;
 
 		if (frames == last_frames)
 			stalled++;
@@ -215,18 +362,19 @@ static void watchdog_thread(void* arg)
 		last_frames = frames;
 
 		// every REPORT_EVERY seconds; while stalled, every second at first, then every 5
-		int stall_report = (stalled && (stalled <= 5 || (stalled % 5) == 0));
+		int stall_report = (stalled >= STALL_AFTER && (stalled <= STALL_AFTER + 4 || (stalled % 5) == 0));
 		if (!stall_report && (tick % REPORT_EVERY))
 			continue;
 
-		if (PollSema(log_sema) < 0)
-			continue;
-
-		if (stalled)
+		if (stall_report)
 		{
 			report_state("STALL", stalled);
 			report_ring();
 			report_threads("STALL");
+
+			// the main loop isn't there to write the log: do it from here
+			wd_stage = 4;
+			trace_flush();
 		}
 		else
 		{
@@ -236,18 +384,17 @@ static void watchdog_thread(void* arg)
 				report_threads("alive");
 		}
 
-		SignalSema(log_sema);
+		wd_stage = 0;
 	}
 }
 
 void trace_start(void)
 {
-	ee_sema_t sema = { .init_count = 1, .max_count = 1 };
 	ee_thread_t thread;
 	extern void* _gp;
 
+	ensure_semas();
 	main_tid = GetThreadId();
-	log_sema = CreateSema(&sema);
 
 	memset(&thread, 0, sizeof(thread));
 	thread.func = (void*) &watchdog_thread;
@@ -259,10 +406,10 @@ void trace_start(void)
 	watchdog_tid = CreateThread(&thread);
 	if (watchdog_tid < 0)
 	{
-		__real_dbglogger_log("[trace] can't create the watchdog thread (%d)", watchdog_tid);
+		trace_textf("[trace] can't create the watchdog thread (%d)", watchdog_tid);
 		return;
 	}
 
 	StartThread(watchdog_tid, NULL);
-	__real_dbglogger_log("[trace] watchdog started: main thread %d, watchdog %d, built " __DATE__ " " __TIME__, main_tid, watchdog_tid);
+	trace_textf("[trace] watchdog started: main thread %d, watchdog %d, built " __DATE__ " " __TIME__, main_tid, watchdog_tid);
 }
