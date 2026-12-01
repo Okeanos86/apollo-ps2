@@ -7,6 +7,7 @@
 #include <malloc.h>
 #include <kernel.h>
 #include <timer.h>
+#include <debug.h>
 
 #include "trace.h"
 #include "music.h"
@@ -17,6 +18,7 @@
 #define REPORT_EVERY		5		// seconds between the normal reports
 #define THREAD_DUMP_EVERY	2		// every 2nd normal report also lists the threads
 #define STALL_AFTER		3		// seconds without a frame before it counts as a stall
+#define SCREEN_AFTER		5		// seconds without a frame before the report is drawn on screen
 #define FLUSH_EVERY_MS		2000
 #define BUSY_FLUSH_AFTER_MS	90000		// a network operation this long is a hang: write the log anyway
 #define RING_SIZE		16
@@ -36,6 +38,7 @@ static char log_path[64] = "";
 static char log_ring[LOG_RING_BYTES];
 static volatile unsigned int log_head = 0;		// bytes ever appended
 static volatile unsigned int log_flushed = 0;		// bytes ever written to the file
+static volatile unsigned int log_open_fails = 0;	// consecutive failures to open the log file
 
 static volatile unsigned int frames = 0;
 static volatile int cur_menu = 0;
@@ -179,9 +182,13 @@ static void trace_flush(void)
 		if (n > first)
 			fwrite(log_ring, 1, n - first, fp);
 		fclose(fp);
-	}
 
-	log_flushed = head;
+		log_flushed = head;
+		log_open_fails = 0;
+	}
+	else
+		log_open_fails++;	// keep the lines: they're written on the next try
+
 	SignalSema(flush_sema);
 }
 
@@ -215,13 +222,16 @@ void trace_frame(int menu_id)
 	else if (watchdog_tid >= 0 && ms - wd_changed > 8000 && ms - wd_reported > 10000)
 	{
 		wd_reported = ms;
-		trace_textf("[trace] WATCHDOG STUCK: stage=%d dump_id=%d (1=state 2=threads 3=semaphores 4=flush)", wd_stage, wd_dump_id);
+		trace_textf("[trace] WATCHDOG STUCK: stage=%d dump_id=%d (1=state 2=threads 3=semaphores 4=flush 5=screen)", wd_stage, wd_dump_id);
 	}
 
 	if (ms - last_flush >= FLUSH_EVERY_MS)
 	{
 		last_flush = ms;
 		trace_flush();
+
+		if (log_open_fails == 1 || (log_open_fails && (log_open_fails % 30) == 0))
+			trace_textf("[trace] can't open the log file (%u tries): lines are kept in RAM", log_open_fails);
 	}
 }
 
@@ -341,6 +351,80 @@ static void report_state(const char* tag, unsigned int stalled)
 	trace_textf("[trace] %s net: %s", tag, net);
 }
 
+/*
+ * The main loop is stuck but the EE is alive: take over the screen and draw
+ * the state there (libdebug's own text screen: GS + DMA only, nothing that
+ * needs the IOP, USB or the network). The border color blinks every second:
+ * if it does, this thread is running, i.e. the console isn't dead.
+ */
+static void screen_report(unsigned int stalled)
+{
+	static int screen_ready = 0;
+	ee_thread_status_t ts;
+	ee_sema_t sema;
+	char net[200];
+	unsigned int now = now_ms(), pos = ring_pos, calls = 0;
+	int id, i, peak = 0, lines = 0, sema_ids[8], nsema = 0;
+
+	DEBUG_BGCOLOR((stalled & 1) ? 0x0000FF : 0xFF0000);
+
+	if (!screen_ready)
+	{
+		init_scr();
+		screen_ready = 1;
+	}
+
+	music_get_stats(&calls, &peak);
+	scr_clear();
+	scr_setXY(0, 0);
+	scr_printf("APOLLO TRACE - main loop stuck for %us (EE alive)\n", stalled);
+	scr_printf("up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
+
+	scr_printf("steps:");
+	for (i = 6; i >= 1; i--)
+	{
+		unsigned int p = (pos - i) % RING_SIZE;
+
+		if (pos >= (unsigned int) i && ring_what[p])
+			scr_printf(" %s(-%u)", ring_what[p], now - ring_ms[p]);
+	}
+	scr_printf("\nthreads (id state wait prio func):\n");
+
+	for (id = 1; id < MAX_THREAD_ID && lines < 22; id++)
+	{
+		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT)
+			continue;
+
+		scr_printf(" %s%d %c", (id == main_tid) ? "MAIN" : (id == watchdog_tid) ? "WD" : "t", id, thread_state(ts.status));
+
+		if (ts.status & THS_WAIT)
+		{
+			if (ts.waitType == TSW_SEMA)
+			{
+				scr_printf(" sem%u", ts.waitId);
+
+				for (i = 0; i < nsema && sema_ids[i] != (int) ts.waitId; i++);
+				if (i == nsema && nsema < 8)
+					sema_ids[nsema++] = ts.waitId;
+			}
+			else
+				scr_printf(" %s", (ts.waitType == TSW_SLEEP) ? "sleep" : "wait");
+		}
+
+		scr_printf(" p%d f%06x\n", ts.current_priority, (unsigned int) (uintptr_t) ts.func & 0xFFFFFF);
+		lines++;
+	}
+
+	for (i = 0; i < nsema; i++)
+		if (ReferSemaStatus(sema_ids[i], &sema) >= 0)
+			scr_printf("sem%d count=%d/%d waiting=%d\n", sema_ids[i], sema.count, sema.max_count, sema.wait_threads);
+
+	// last: it reads lwIP's state, which might be what is stuck
+	net[0] = 0;
+	network_debug_info(net, sizeof(net));
+	scr_printf("net: %s\n", net);
+}
+
 static void watchdog_thread(void* arg)
 {
 	unsigned int last_frames = 0xFFFFFFFF, stalled = 0, tick = 0, reports = 0;
@@ -360,6 +444,14 @@ static void watchdog_thread(void* arg)
 		else
 			stalled = 0;
 		last_frames = frames;
+
+		// On screen first: it needs nothing but the EE. Not while the network is
+		// being used on purpose (a download can take a while), unless it takes too long.
+		if (stalled >= SCREEN_AFTER && (!busy || now_ms() - busy_since > BUSY_FLUSH_AFTER_MS))
+		{
+			wd_stage = 5;
+			screen_report(stalled);
+		}
 
 		// every REPORT_EVERY seconds; while stalled, every second at first, then every 5
 		int stall_report = (stalled >= STALL_AFTER && (stalled <= STALL_AFTER + 4 || (stalled % 5) == 0));
@@ -411,5 +503,7 @@ void trace_start(void)
 	}
 
 	StartThread(watchdog_tid, NULL);
+	// straight into the log file, not through the RAM buffer: if this line shows up and the buffered ones don't, the buffer is the problem
+	__real_dbglogger_log("[trace] v3 watchdog started: main thread %d, watchdog %d", main_tid, watchdog_tid);
 	trace_textf("[trace] watchdog started: main thread %d, watchdog %d, built " __DATE__ " " __TIME__, main_tid, watchdog_tid);
 }

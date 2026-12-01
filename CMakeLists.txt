@@ -261,6 +261,7 @@ target_link_libraries(${PROJECT_NAME}
   socket
   ps2ip
   netman
+  debug
 )
 
 add_custom_target(packelf
