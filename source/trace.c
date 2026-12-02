@@ -460,7 +460,7 @@ static void screen_report(unsigned int stalled)
 	static int screen_ready = 0;
 	ee_thread_status_t ts;
 	ee_sema_t sema;
-	char net[200], tok[48], lbl[16];
+	char tok[48], lbl[16];
 	unsigned int now = now_ms(), pos = ring_pos, calls = 0;
 	int id, i, peak = 0, col = 0, sema_ids[8], nsema = 0;
 
@@ -475,7 +475,7 @@ static void screen_report(unsigned int stalled)
 	music_get_stats(&calls, &peak);
 	scr_clear();
 	scr_setXY(0, 2);		// the TV hides the first rows and columns
-	scr_printf(IND "APOLLO TRACE v7 - main loop stuck for %us\n", stalled);
+	scr_printf(IND "APOLLO TRACE v8 - main loop stuck for %us\n", stalled);
 	scr_printf(IND "up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
 
 	scr_printf(IND "last steps (ms ago):\n");
@@ -497,6 +497,29 @@ static void screen_report(unsigned int stalled)
 		scr_printf("\n" IND "GS csr=%08x gif=%08x dma chcr=%08x\n", g1[0], g1[1], g1[2]);
 		scr_printf(IND "   madr=%08x qwc=%x tadr=%08x dstat=%08x\n", g1[3], g1[4], g1[5], g1[6]);
 		scr_printf(IND "50ms later: csr=%08x gif=%08x chcr=%08x madr=%08x qwc=%x\n", g2[0], g2[1], g2[2], g2[3], g2[4]);
+
+		// The last 6 quad words the GIF DMA read (uncached view of the same memory). A
+		// complete frame ends with the FINISH packet: tag ..8001, 0x0e, then 0, 0x61
+		{
+			unsigned int end = g1[3] & 0x0FFFFFF0, q;
+
+			if (end >= 0x100 && end < 0x02000000)
+				for (q = 6; q >= 1; q--)
+				{
+					volatile unsigned int* w = (volatile unsigned int*) (0x20000000 + end - q * 16);
+
+					scr_printf(IND "%06x: %08x %08x %08x %08x\n", end - q * 16, w[3], w[2], w[1], w[0]);
+				}
+		}
+
+		{
+			struct mallinfo mi = mallinfo();
+			void *a = malloc(256 * 1024), *b = malloc(1024 * 1024);
+
+			scr_printf(IND "heap used=%dK arena=%dK free=%dK malloc 256K=%s 1M=%s\n", mi.uordblks / 1024, mi.arena / 1024, mi.fordblks / 1024, a ? "ok" : "FAIL", b ? "ok" : "FAIL");
+			free(a);
+			free(b);
+		}
 	}
 
 	// two threads per row: id state wait priority entry-point
@@ -540,20 +563,8 @@ static void screen_report(unsigned int stalled)
 		if (ReferSemaStatus(sema_ids[i], &sema) >= 0)
 			scr_printf(IND "sem%d: count=%d/%d waiting=%d\n", sema_ids[i], sema.count, sema.max_count, sema.wait_threads);
 
-	// Last, and only from the 2nd report on (the first one stays on screen): the
-	// calls below go to the IOP / lwIP. If one never returns it's the last line
-	// drawn and the border stops blinking: that's the answer.
-	if (stalled >= SCREEN_AFTER + 1)
-	{
-		scr_printf("\n" IND "IOP NETMAN probe... ");
-		scr_printf("link=%d\n", network_probe_link());
-
-		scr_printf(IND "lwIP... ");
-		net[0] = 0;
-		network_debug_info(net, sizeof(net));
-		scr_printf("%s\n", net);
-	}
 }
+
 
 static void watchdog_thread(void* arg)
 {
