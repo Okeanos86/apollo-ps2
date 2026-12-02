@@ -25,7 +25,7 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=gettimeofday")
 # All LOG() lines go through the trace module (source/trace.c): one writer at a time
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=dbglogger_log")
 # gsKit / DMA busy-waits: traced as steps (source/trace.c)
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=gsKit_finish,--wrap=gsKit_vsync_wait,--wrap=gsKit_queue_exec,--wrap=gsKit_sync,--wrap=gsKit_flip,--wrap=dmaKit_wait_fast")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=gsKit_finish,--wrap=gsKit_vsync_wait,--wrap=gsKit_queue_exec,--wrap=dmaKit_wait_fast")
 # Link map: the on-screen trace lists thread entry points, the map says which functions they are
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-Map=apollo.map")
 # lwIP socket calls set errno (see source/ps2_compat.c)

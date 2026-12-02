@@ -286,8 +286,6 @@ static const char* thread_label(int id, char* buf, size_t size)
 void __real_gsKit_finish(void);
 void __real_gsKit_vsync_wait(void);
 void __real_gsKit_queue_exec(void* gs);
-void __real_gsKit_sync(void* gs);
-void __real_gsKit_flip(void* gs);
 void __real_dmaKit_wait_fast(void);
 
 void __wrap_gsKit_finish(void)
@@ -309,20 +307,6 @@ void __wrap_gsKit_queue_exec(void* gs)
 	trace_mark("gs:queue");
 	__real_gsKit_queue_exec(gs);
 	trace_mark("gs:queue-ok");
-}
-
-void __wrap_gsKit_sync(void* gs)
-{
-	trace_mark("gs:sync");
-	__real_gsKit_sync(gs);
-	trace_mark("gs:sync-ok");
-}
-
-void __wrap_gsKit_flip(void* gs)
-{
-	trace_mark("gs:flip");
-	__real_gsKit_flip(gs);
-	trace_mark("gs:flip-ok");
 }
 
 void __wrap_dmaKit_wait_fast(void)
