@@ -421,11 +421,11 @@ static void screen_report(unsigned int stalled)
 	music_get_stats(&calls, &peak);
 	scr_clear();
 	scr_setXY(0, 2);		// the TV hides the first rows and columns
-	scr_printf(IND "APOLLO TRACE v4 - main loop stuck for %us\n", stalled);
+	scr_printf(IND "APOLLO TRACE v6 - main loop stuck for %us\n", stalled);
 	scr_printf(IND "up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
 
 	scr_printf(IND "last steps (ms ago):\n");
-	for (i = 5; i >= 1; i--)
+	for (i = 8; i >= 1; i--)
 	{
 		unsigned int p = (pos - i) % RING_SIZE;
 

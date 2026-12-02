@@ -1,3 +1,4 @@
+#include "trace.h"
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
@@ -313,6 +314,7 @@ void Draw_CheatsMenu_View(const char* title)
  */
 void DrawGameList(int selIndex, list_t * games, u8 alpha)
 {
+    TRACE("gl:start");
     SetFontSize(APP_FONT_SIZE_SELECTION);
     
     list_node_t *node;
@@ -327,9 +329,11 @@ void DrawGameList(int selIndex, list_t * games, u8 alpha)
     if (max > list_count(games))
         max = list_count(games);
     
+    TRACE("gl:skip");
     node = list_head(games);
     for (int i = 0; i < x; i++)
         node = list_next(node);
+    TRACE("gl:items");
     
     for (; x < max; x++)
     {
@@ -344,12 +348,16 @@ void DrawGameList(int selIndex, list_t * games, u8 alpha)
             SetFontColor(APP_FONT_COLOR | a, 0);
 			if (item->name)
 			{
+				TRACE("gl:strdup");
 				char * nBuffer = strdup(item->name);
 				int game_name_width = 0;
+				TRACE("gl:fit");
 				while ((game_name_width = WidthFromStr(nBuffer)) > 0 && (MENU_ICON_OFF + (MENU_TITLE_OFF * 1) + game_name_width) > ((SCREEN_WIDTH - 50) - (MENU_ICON_OFF * 5)))
 					nBuffer[strlen(nBuffer) - 1] = '\0';
+				TRACE("gl:name");
 				DrawString(MENU_ICON_OFF + (MENU_TITLE_OFF * 1), game_y, nBuffer);
 				free(nBuffer);
+				TRACE("gl:freed");
 			}
 			if (item->title_id)
 				DrawString((SCREEN_WIDTH - 40) - (MENU_ICON_OFF * 5), game_y, item->title_id);
@@ -379,7 +387,9 @@ skip_draw:
         game_y += y_inc;
     }
     
+    TRACE("gl:scrollbar");
     DrawScrollBar(selIndex, list_count(games), y_inc, SCREEN_WIDTH - 30, alpha);
+    TRACE("gl:end");
 }
 
 void DrawCheatsList(int selIndex, save_entry_t* game, u8 alpha)
@@ -541,6 +551,7 @@ void Draw_UserCheatsMenu_Ani(save_list_t * list)
 {
     char subtitle[0x40];
 
+    TRACE("an:start");
     for (int ani = 0; ani < MENU_ANI_MAX; ani++)
     {
         SDL_RenderClear(renderer);
@@ -548,7 +559,9 @@ void Draw_UserCheatsMenu_Ani(save_list_t * list)
         
         u8 icon_a = (u8)(((ani * 2) > 0xFF) ? 0xFF : (ani * 2));
         
+        TRACE("an:subtitle");
         get_subtitle(list->icon_id, list_count(list->list), subtitle);
+        TRACE("an:header");
         DrawHeader_Ani(list->icon_id, list->title, subtitle, APP_FONT_TITLE_COLOR, 0xffffffff, ani, 12);
         
         int _game_a = (int)(icon_a - (MENU_ANI_MAX / 2)) * 2;
@@ -557,10 +570,15 @@ void Draw_UserCheatsMenu_Ani(save_list_t * list)
         u8 game_a = (u8)(_game_a < 0 ? 0 : _game_a);
         DrawGameList(menu_old_sel[1], list->list, game_a);
         
+        TRACE("an:present");
         SDL_RenderPresent(renderer);
+        TRACE("an:presented");
         
         if (_game_a == 0xFF)
+        {
+            TRACE("an:end");
             return;
+        }
     }
 }
 
