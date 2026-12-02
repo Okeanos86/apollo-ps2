@@ -276,6 +276,76 @@ static const char* thread_label(int id, char* buf, size_t size)
 	return buf;
 }
 
+// ---------------------------------------------------------------------------
+// The GS / DMA waits. gsKit waits for the GS with busy loops (gsKit_finish,
+// gsKit_vsync_wait, dmaKit_wait_fast), so a thread stuck there shows up as
+// "running" and never as "waiting". Wrapping them (-Wl,--wrap=..., see
+// CMakeLists.txt) leaves a step before and after each one.
+// ---------------------------------------------------------------------------
+
+void __real_gsKit_finish(void);
+void __real_gsKit_vsync_wait(void);
+void __real_gsKit_queue_exec(void* gs);
+void __real_gsKit_sync(void* gs);
+void __real_gsKit_flip(void* gs);
+void __real_dmaKit_wait_fast(void);
+
+void __wrap_gsKit_finish(void)
+{
+	trace_mark("gs:finish");
+	__real_gsKit_finish();
+	trace_mark("gs:finish-ok");
+}
+
+void __wrap_gsKit_vsync_wait(void)
+{
+	trace_mark("gs:vsync");
+	__real_gsKit_vsync_wait();
+	trace_mark("gs:vsync-ok");
+}
+
+void __wrap_gsKit_queue_exec(void* gs)
+{
+	trace_mark("gs:queue");
+	__real_gsKit_queue_exec(gs);
+	trace_mark("gs:queue-ok");
+}
+
+void __wrap_gsKit_sync(void* gs)
+{
+	trace_mark("gs:sync");
+	__real_gsKit_sync(gs);
+	trace_mark("gs:sync-ok");
+}
+
+void __wrap_gsKit_flip(void* gs)
+{
+	trace_mark("gs:flip");
+	__real_gsKit_flip(gs);
+	trace_mark("gs:flip-ok");
+}
+
+void __wrap_dmaKit_wait_fast(void)
+{
+	trace_mark("gs:dmawait");
+	__real_dmaKit_wait_fast();
+	trace_mark("gs:dmawait-ok");
+}
+
+#define REG32(a)	(*(volatile unsigned int*) (a))
+
+// Plain reads only: reading these registers changes nothing
+static void gs_registers(unsigned int* r)
+{
+	r[0] = REG32(0x12001000);	// GS CSR: bit1 FINISH, bit3 VSINT, bit2 HSINT
+	r[1] = REG32(0x10003020);	// GIF_STAT: bit2 PSE, bit8 P3Q, bit9 P2Q, bit10 P1Q, bit11 OPH, bit12 APATH
+	r[2] = REG32(0x1000A000);	// GIF DMA (ch 2) CHCR: bit8 STR (running)
+	r[3] = REG32(0x1000A010);	// MADR
+	r[4] = REG32(0x1000A020);	// QWC (quad words left)
+	r[5] = REG32(0x1000A030);	// TADR
+	r[6] = REG32(0x1000E010);	// D_STAT
+}
+
 static char thread_state(int status)
 {
 	switch (status)
@@ -421,7 +491,7 @@ static void screen_report(unsigned int stalled)
 	music_get_stats(&calls, &peak);
 	scr_clear();
 	scr_setXY(0, 2);		// the TV hides the first rows and columns
-	scr_printf(IND "APOLLO TRACE v6 - main loop stuck for %us\n", stalled);
+	scr_printf(IND "APOLLO TRACE v7 - main loop stuck for %us\n", stalled);
 	scr_printf(IND "up=%us frames=%u menu=%d idle=%u busy=%d audio=%u\n\n", now / 1000, frames, cur_menu, ps2PadGetConf()->idle, busy, calls);
 
 	scr_printf(IND "last steps (ms ago):\n");
@@ -431,6 +501,18 @@ static void screen_report(unsigned int stalled)
 
 		if (pos >= (unsigned int) i && ring_what[p])
 			scr_printf(IND "  %s  -%u\n", ring_what[p], now - ring_ms[p]);
+	}
+
+	{
+		unsigned int g1[7], g2[7];
+
+		gs_registers(g1);
+		usleep(50 * 1000);
+		gs_registers(g2);
+
+		scr_printf("\n" IND "GS csr=%08x gif=%08x dma chcr=%08x\n", g1[0], g1[1], g1[2]);
+		scr_printf(IND "   madr=%08x qwc=%x tadr=%08x dstat=%08x\n", g1[3], g1[4], g1[5], g1[6]);
+		scr_printf(IND "50ms later: csr=%08x gif=%08x chcr=%08x madr=%08x qwc=%x\n", g2[0], g2[1], g2[2], g2[3], g2[4]);
 	}
 
 	// two threads per row: id state wait priority entry-point
