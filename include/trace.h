@@ -27,6 +27,9 @@ void trace_set_file(const char* path);
 // Network use in progress (nestable): the log file isn't touched meanwhile
 void trace_busy(int enter);
 
+// Gives the calling thread a name in the thread tables (call it first thing in the thread)
+void trace_name_thread(const char* name);
+
 // True once the network stack has been started (it can't be stopped again)
 int network_stack_active(void);
 

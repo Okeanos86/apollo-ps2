@@ -1,3 +1,4 @@
+#include "trace.h"
 #include <unistd.h>
 #include <string.h>
 
@@ -76,9 +77,12 @@ static int LoadUserSaves(save_list_t* save_list, int update_path)
 	if (update_path && save_list->UpdatePath)
 		save_list->UpdatePath(save_list->path);
 
+	TRACE("lu:start");
 	init_loading_screen("Loading saves...");
+	TRACE("lu:readlist");
 
 	save_list->list = save_list->ReadList(save_list->path);
+	TRACE("lu:readlist-done");
 	if (apollo_config.doSort == SORT_BY_NAME)
 		list_bubbleSort(save_list->list, &sortSaveList_Compare);
 	else if (apollo_config.doSort == SORT_BY_TITLE_ID)
@@ -86,7 +90,9 @@ static int LoadUserSaves(save_list_t* save_list, int update_path)
 	else if (apollo_config.doSort == SORT_BY_TYPE)
 		list_bubbleSort(save_list->list, &sortSaveList_Compare_Type);
 
+    TRACE("lu:sorted");
     stop_loading_screen();
+    TRACE("lu:stopped");
 
 	if (!save_list->list)
 	{

@@ -7,6 +7,7 @@
 #include "libfont.h"
 #include "menu.h"
 #include "ps2icon.h"
+#include "trace.h"
 
 #define JAR_COLUMNS (6)
 #define PNG_SIGSIZE (8)
@@ -447,6 +448,9 @@ static int loading_screen_thread(void* user_data)
 {
 	float angle = 0;
 
+	trace_name_thread("LOADING");
+	TRACE("lt:start");
+
 	while (please_wait == 1)
 	{
 		angle += 4.0f;
@@ -464,9 +468,12 @@ static int loading_screen_thread(void* user_data)
 
 		DrawStringMono(0, SCREEN_HEIGHT - 120, (char*) user_data);		
 
+		TRACE("lt:present");
 		SDL_RenderPresent(renderer);
+		TRACE("lt:presented");
 	}
 
+	TRACE("lt:exit");
 	LOG("Loading screen: thread done");
 	please_wait = -1;
 	return (0);
@@ -495,10 +502,12 @@ void stop_loading_screen(void)
         return;
 
     LOG("Loading screen: stopping");
+    TRACE("ls:stop");
     please_wait = 0;
 
     SDL_WaitThread(tid, NULL);
 	tid = NULL;
+    TRACE("ls:stopped");
     LOG("Loading screen: stopped");
 }
 

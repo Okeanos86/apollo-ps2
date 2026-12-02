@@ -239,6 +239,43 @@ void trace_frame(int menu_id)
 	}
 }
 
+#define MAX_NAMES 8
+static struct { int tid; char name[10]; } thread_names[MAX_NAMES];
+static int thread_names_n = 0;
+
+void trace_name_thread(const char* name)
+{
+	int tid = GetThreadId(), i;
+
+	for (i = 0; i < thread_names_n; i++)
+		if (thread_names[i].tid == tid)
+			break;
+
+	if (i == MAX_NAMES)
+		return;
+	if (i == thread_names_n)
+		thread_names_n++;
+
+	thread_names[i].tid = tid;
+	snprintf(thread_names[i].name, sizeof(thread_names[i].name), "%s", name);
+}
+
+static const char* thread_label(int id, char* buf, size_t size)
+{
+	int i;
+
+	if (id == main_tid)
+		return "MAIN";
+	if (id == watchdog_tid)
+		return "WD";
+	for (i = 0; i < thread_names_n; i++)
+		if (thread_names[i].tid == id)
+			return thread_names[i].name;
+
+	snprintf(buf, size, "t%d", id);
+	return buf;
+}
+
 static char thread_state(int status)
 {
 	switch (status)
@@ -261,6 +298,7 @@ static void report_threads(const char* tag)
 	int nsema = 0, n = 0, id, i;
 	ee_thread_status_t ts;
 	ee_sema_t sema;
+	char lbl[16];
 
 	wd_stage = 2;
 	n += snprintf(line + n, sizeof(line) - n, "[trace] %s threads:", tag);
@@ -268,10 +306,10 @@ static void report_threads(const char* tag)
 	for (id = 1; id < MAX_THREAD_ID && n < (int) sizeof(line) - 80; id++)
 	{
 		wd_dump_id = id;
-		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT)
+		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT || thread_state(ts.status) == '?' || !ts.func)
 			continue;
 
-		n += snprintf(line + n, sizeof(line) - n, " %s%d:%c", (id == main_tid) ? "MAIN" : (id == watchdog_tid) ? "WD" : "t", id, thread_state(ts.status));
+		n += snprintf(line + n, sizeof(line) - n, " %s:%d:%c", thread_label(id, lbl, sizeof(lbl)), id, thread_state(ts.status));
 
 		if (ts.status & THS_WAIT)
 		{
@@ -368,7 +406,7 @@ static void screen_report(unsigned int stalled)
 	static int screen_ready = 0;
 	ee_thread_status_t ts;
 	ee_sema_t sema;
-	char net[200], tok[48];
+	char net[200], tok[48], lbl[16];
 	unsigned int now = now_ms(), pos = ring_pos, calls = 0;
 	int id, i, peak = 0, col = 0, sema_ids[8], nsema = 0;
 
@@ -401,10 +439,10 @@ static void screen_report(unsigned int stalled)
 	{
 		int n;
 
-		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT)
+		if (ReferThreadStatus(id, &ts) < 0 || ts.status == THS_DORMANT || thread_state(ts.status) == '?' || !ts.func)
 			continue;
 
-		n = snprintf(tok, sizeof(tok), "%s%d:%c", (id == main_tid) ? "MAIN" : (id == watchdog_tid) ? "WD" : "t", id, thread_state(ts.status));
+		n = snprintf(tok, sizeof(tok), "%s:%d:%c", thread_label(id, lbl, sizeof(lbl)), id, thread_state(ts.status));
 
 		if (ts.status & THS_WAIT)
 		{

@@ -1,3 +1,4 @@
+#include "trace.h"
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -1965,8 +1966,10 @@ static void _ReadOnlineListEx(const char* urlPath, uint16_t flag, list_t *list)
 		}
 	}
 
+	TRACE("ol:parse");
 	LOG("Online list: parsing %s", path);
 	_ReadSaveDbList(urlPath, path, flag | SAVE_FLAG_ONLINE, list);
+	TRACE("ol:parsed");
 	LOG("Online list: %d entries so far", (int) list_count(list));
 }
 
