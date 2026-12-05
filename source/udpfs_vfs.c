@@ -950,9 +950,7 @@ static struct dirent* udpfs_readdir(udir_t* u)
 
 	memset(&u->ent, 0, sizeof(u->ent));
 	snprintf(u->ent.d_name, sizeof(u->ent.d_name), "%s", name);
-#ifndef UDPFS_HOST
-	fill_stat(&u->ent.d_stat, &st);
-#endif
+	u->ent.d_type = (st.mode & UDPFS_S_IFDIR) ? DT_DIR : DT_REG;
 
 	return &u->ent;
 }
