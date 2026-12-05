@@ -524,7 +524,7 @@ static int webReqHandler(dWebRequest_t* req, dWebResponse_t* res, void* list)
 	return 0;
 }
 */
-static void enableWebServer(dWebReqHandler_t handler, void* data, int port)
+static void enableWebServer(void* handler, void* data, int port)
 {
 /*
 	union SceNetApctlInfo ip_info;
