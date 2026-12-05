@@ -13,11 +13,12 @@
 #include "common.h"
 #include "icons.h"
 #include "mx4sio.h"
+#include "udpfs_vfs.h"
 
 
 char *strcasestr(const char *, const char *);
 // New sources go last: apollo_config.storage (saved in SETTINGS.BIN) is an index into this list
-static const char* ext_src[MAX_USB_DEVICES+1] = {USB_PATH, HOST_PATH, DISC_PATH, MX4SIO_PATH, NULL};
+static const char* ext_src[MAX_USB_DEVICES+1] = {USB_PATH, HOST_PATH, DISC_PATH, MX4SIO_PATH, UDPFS_PATH, NULL};
 // Static text marked with _i18n(): translate_settings() translates it at start-up
 
 static const char* sort_opt[] = {_i18n("Disabled"), _i18n("by Name"), _i18n("by Title ID"), _i18n("by Type"), NULL};
@@ -399,6 +400,12 @@ void log_startup(void)
 		LOG("Debug log: can't open " APOLLO_LOG_FILE);
 
 	LOG("Settings folder: %s", settings_dir);
+}
+
+// Apollo's settings folder ("mc0:/APOLLO-99PS2/" or where it was launched from); UDPFSCONFIG.DAT lives here
+const char* settings_get_dir(void)
+{
+	return settings_dir;
 }
 
 // The Memory Card save icon only goes in Apollo's own folder, not a shared one (APPS/, BOOT/...)

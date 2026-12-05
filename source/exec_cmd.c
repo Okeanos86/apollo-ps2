@@ -11,6 +11,7 @@
 #include "ps1card.h"
 #include "mc_image.h"
 #include "mx4sio.h"
+#include "udpfs_vfs.h"
 
 static char host_buf[256];
 
@@ -39,6 +40,10 @@ static int _set_dest_path(char* path, int dest, const char* folder)
 		if (!mx4sio_get_path(path, 32))
 			return 0;
 		strcat(path, folder);
+		break;
+
+	case STORAGE_UDPFS:
+		sprintf(path, "%s%s", UDPFS_PATH, folder);
 		break;
 
 	default:
